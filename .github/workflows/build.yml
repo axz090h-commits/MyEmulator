@@ -9,10 +9,10 @@ jobs:
   build-ps2-exe:
     runs-on: windows-latest
     steps:
-      - name: 1. جلب الكود المصدري
+      - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: 2. توليد أيقونة زرقاء بأسلوب PS2
+      - name: Generate Icon
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Drawing
@@ -28,12 +28,13 @@ jobs:
           $fs.Close()
           'IDI_APPICON ICON "ps2.ico"' | Out-File -Encoding ASCII resource.rc
 
-      - name: 3. تجميع الكود وبناء EXE متنقل
+      - name: Compile EXE
+        shell: cmd
         run: |
           windres resource.rc -O coff -o resource.res
-          g++-municode main.cpp resource.res -o MyPS2Emulator.exe -O3 -std=c++17 -mwindows -static -static-libgcc -static-libstdc++ -lcomdlg32 -lgdi32
+          g++ main.cpp resource.res -o MyPS2Emulator.exe -O3 -std=c++17 -mwindows -municode -static -static-libgcc -static-libstdc++ -lcomdlg32 -lgdi32
 
-      - name: 4. رفع ملف EXE الجاهز للتحميل
+      - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
           name: MyPS2Emulator-Portable-EXE
