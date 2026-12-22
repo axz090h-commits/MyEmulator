@@ -12,28 +12,9 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Generate Icon
-        shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          $bmp = New-Object System.Drawing.Bitmap 64, 64
-          $g = [System.Drawing.Graphics]::FromImage($bmp)
-          $g.Clear([System.Drawing.Color]::FromArgb(10, 14, 28))
-          $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(45, 130, 255))
-          $g.FillRectangle($brush, 12, 10, 40, 44)
-          $g.Dispose()
-          $icon = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
-          $fs = [System.IO.File]::OpenWrite("ps2.ico")
-          $icon.Save($fs)
-          $fs.Close()
-          'IDI_APPICON ICON "ps2.ico"' | Out-File -Encoding ASCII resource.rc
-
-            - name: Compile EXE
+      - name: Compile EXE
         shell: cmd
-        run: |
-          windres resource.rc -O coff -o resource.res
-          g++ main.cpp resource.res -o MyPS2Emulator.exe -O3 -std=c++17 -finput-charset=UTF-8 -fexec-charset=UTF-16LE -mwindows -municode -static -static-libgcc -static-libstdc++ -lcomdlg32 -lgdi32
-
+        run: g++ main.cpp -o MyPS2Emulator.exe -O3 -std=c++17 -mwindows -municode -static -static-libgcc -static-libstdc++ -lcomdlg32 -lgdi32
 
       - name: Upload EXE
         uses: actions/upload-artifact@v4
