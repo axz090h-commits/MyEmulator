@@ -1,3 +1,5 @@
+#define UNICODE
+#define _UNICODE
 #include <windows.h>
 #include <commdlg.h>
 #include <cstdint>
@@ -11,39 +13,33 @@
 // ====================================================
 class PS2Core {
 public:
-    std::string iso_path;
-    std::string bios_path;
-    std::string game_title = "لا توجد لعبة محملة";
-    std::string game_id = "---";
+    std::wstring iso_path;
+    std::wstring bios_path;
+    std::wstring game_title = L"لا توجد لعبة محملة";
     bool bios_ready = false;
     bool iso_ready = false;
 
-    // الحصول على مجلد البرنامج الحالي (لجعل المحاكي متنقل Portable)
-    std::string GetAppDir() {
-        char path[MAX_PATH];
-        GetModuleFileNameA(NULL, path, MAX_PATH);
-        std::string dir(path);
-        size_t pos = dir.find_last_of("\\/");
-        return (pos != std::string::npos) ? dir.substr(0, pos + 1) : "";
+    std::wstring GetAppDir() {
+        wchar_t path[MAX_PATH];
+        GetModuleFileNameW(NULL, path, MAX_PATH);
+        std::wstring dir(path);
+        size_t pos = dir.find_last_of(L"\\/");
+        return (pos != std::wstring::npos) ? dir.substr(0, pos + 1) : L"";
     }
 
-    // قراءة معلومات لعبة PS2 من ملف ISO مباشرة
-    bool LoadISO(const char* filename) {
+    bool LoadISO(const wchar_t* filename) {
         std::ifstream file(filename, std::ios::binary);
         if (!file.is_open()) return false;
 
-        // فحص قطاع النظام في معيار ISO9660 (القطاع 16 = 0x8000)
         file.seekg(0x8000, std::ios::beg);
         char sector[2048]{};
         file.read(sector, sizeof(sector));
 
         if (std::strncmp(sector + 1, "CD001", 5) != 0) {
-            // قد يكون ملف BIN بقطاع 2352 بايت
             file.seekg(16 * 2352 + 16, std::ios::beg);
             file.read(sector, sizeof(sector));
         }
 
-        // استخراج اسم القرص الداخلي (Volume Identifier)
         char volName[33]{};
         std::memcpy(volName, sector + 40, 32);
         for (int i = 31; i >= 0; --i) {
@@ -52,16 +48,20 @@ public:
         }
 
         iso_path = filename;
-        game_title = (std::strlen(volName) > 0) ? volName : "PS2 Disc Image";
+        if (std::strlen(volName) > 0) {
+            std::string asciiName(volName);
+            game_title = std::wstring(asciiName.begin(), asciiName.end());
+        } else {
+            game_title = L"PS2 Disc Image";
+        }
         iso_ready = true;
         return true;
     }
 
-    bool LoadBIOS(const char* filename) {
+    bool LoadBIOS(const wchar_t* filename) {
         std::ifstream file(filename, std::ios::binary | std::ios::ate);
         if (!file.is_open()) return false;
         std::streamsize size = file.tellg();
-        // ملفات BIOS الخاصة بـ PS2 حجمها القياسي 4 ميجابايت
         if (size < 1024 * 1024) return false;
 
         bios_path = filename;
@@ -69,31 +69,29 @@ public:
         return true;
     }
 
-    // تشغيل المحرك التنفيذي المرافق (pcsx2-core.exe) في الوضع المتنقل
     bool LaunchEngine(HWND hwnd) {
         if (!iso_ready) {
-            MessageBoxA(hwnd, "يرجى اختيار ملف لعبة PS2 أولاً (ISO / BIN / CHD)!", "تنبيه", MB_ICONWARNING);
+            MessageBoxW(hwnd, L"يرجى اختيار ملف لعبة PS2 أولاً (ISO / BIN / CHD)!", L"تنبيه", MB_ICONWARNING | MB_RTLREADING);
             return false;
         }
 
-        std::string coreExe = GetAppDir() + "pcsx2-core.exe";
-        std::ifstream checkCore(coreExe);
+        std::wstring coreExe = GetAppDir() + L"pcsx2-core.exe";
+        std::ifstream checkCore(coreExe.c_str());
         if (!checkCore.good()) {
-            std::string msg = "تم التعرف على اللعبة بنجاح:\n" + game_title +
-                              "\n\nلتشغيل الرسوميات ثلاثية الأبعاد، ضع ملف نواة التشغيل (pcsx2-core.exe) بجانب هذا البرنامج.";
-            MessageBoxA(hwnd, msg.c_str(), "جاهز للتشغيل", MB_ICONINFORMATION);
+            std::wstring msg = L"تم التعرف على اللعبة بنجاح:\n" + game_title +
+                               L"\n\nلتشغيل الرسوميات ثلاثية الأبعاد، ضع ملف نواة التشغيل (pcsx2-core.exe) بجانب هذا البرنامج.";
+            MessageBoxW(hwnd, msg.c_str(), L"جاهز للتشغيل", MB_ICONINFORMATION | MB_RTLREADING);
             return false;
         }
 
-        // إنشاء ملف portable.ini تلقائيًا لحفظ الإعدادات في نفس المجلد
-        std::ofstream portableFlag(GetAppDir() + "portable.ini");
+        std::ofstream portableFlag((GetAppDir() + L"portable.ini").c_str());
         portableFlag.close();
 
-        std::string cmd = "\"" + coreExe + "\" -fullscreen \"" + iso_path + "\"";
-        STARTUPINFOA si{};
+        std::wstring cmd = L"\"" + coreExe + L"\" -fullscreen \"" + iso_path + L"\"";
+        STARTUPINFOW si{};
         PROCESS_INFORMATION pi{};
         si.cb = sizeof(si);
-        if (CreateProcessA(NULL, const_cast<char*>(cmd.c_str()), NULL, NULL, FALSE, 0, NULL, GetAppDir().c_str(), &si, &pi)) {
+        if (CreateProcessW(NULL, &cmd[0], NULL, NULL, FALSE, 0, NULL, GetAppDir().c_str(), &si, &pi)) {
             CloseHandle(pi.hProcess);
             CloseHandle(pi.hThread);
             return true;
@@ -103,7 +101,7 @@ public:
 };
 
 // ====================================================
-// 2. واجهة ويندوز الرسومية (Win32 GUI)
+// 2. واجهة ويندوز الرسومية بدعم كامل للعربية (Unicode)
 // ====================================================
 PS2Core ps2;
 #define ID_LOAD_ISO   301
@@ -111,40 +109,37 @@ PS2Core ps2;
 #define ID_START_GAME 303
 
 void DrawDashboard(HDC hdc, RECT rect) {
-    // خلفية داكنة بأسلوب بلايستيشن 2 الكلاسيكي
     HBRUSH bg = CreateSolidBrush(RGB(10, 14, 28));
     FillRect(hdc, &rect, bg);
     DeleteObject(bg);
 
     SetBkMode(hdc, TRANSPARENT);
 
-    // العنوان الرئيسي
-    HFONT titleFont = CreateFontA(34, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                  OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, VARIABLE_PITCH, "Segoe UI");
+    HFONT titleFont = CreateFontW(34, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, ARABIC_CHARSET,
+                                  OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, VARIABLE_PITCH, L"Segoe UI");
     SelectObject(hdc, titleFont);
     SetTextColor(hdc, RGB(45, 130, 255));
     RECT titleRect = { 20, 30, rect.right - 20, 80 };
-    DrawTextA(hdc, "MY PORTABLE PS2 EMULATOR", -1, &titleRect, DT_CENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L"MY PORTABLE PS2 EMULATOR", -1, &titleRect, DT_CENTER | DT_SINGLELINE);
     DeleteObject(titleFont);
 
-    // صندوق حالة النظام
-    HFONT infoFont = CreateFontA(20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                 OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, VARIABLE_PITCH, "Segoe UI");
+    HFONT infoFont = CreateFontW(20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, ARABIC_CHARSET,
+                                 OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, VARIABLE_PITCH, L"Segoe UI");
     SelectObject(hdc, infoFont);
 
     SetTextColor(hdc, ps2.bios_ready ? RGB(80, 220, 120) : RGB(220, 180, 70));
-    std::string biosText = "حالة الـ BIOS: " + (ps2.bios_ready ? ps2.bios_path : "غير محدد (اختره من قائمة ملف)");
+    std::wstring biosText = L"حالة الـ BIOS: " + (ps2.bios_ready ? ps2.bios_path : L"غير محدد (اختره من قائمة ملف)");
     RECT biosRect = { 40, 120, rect.right - 40, 160 };
-    DrawTextA(hdc, biosText.c_str(), -1, &biosRect, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextW(hdc, biosText.c_str(), -1, &biosRect, DT_RIGHT | DT_RTLREADING | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     SetTextColor(hdc, ps2.iso_ready ? RGB(80, 220, 120) : RGB(200, 210, 230));
-    std::string gameText = "اللعبة الحالية: " + ps2.game_title;
+    std::wstring gameText = L"اللعبة الحالية: " + ps2.game_title;
     RECT gameRect = { 40, 170, rect.right - 40, 210 };
-    DrawTextA(hdc, gameText.c_str(), -1, &gameRect, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextW(hdc, gameText.c_str(), -1, &gameRect, DT_RIGHT | DT_RTLREADING | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     SetTextColor(hdc, RGB(140, 160, 190));
     RECT hintRect = { 40, 250, rect.right - 40, 310 };
-    DrawTextA(hdc, "الوضع المتنقل (Portable) مفعل تلقائياً - يتم حفظ الإعدادات وبطاقات الذاكرة في نفس المجلد.", -1, &hintRect, DT_CENTER | DT_WORDBREAK);
+    DrawTextW(hdc, L"الوضع المتنقل (Portable) مفعل تلقائياً - يتم حفظ الإعدادات وبطاقات الذاكرة في نفس المجلد.", -1, &hintRect, DT_CENTER | DT_RTLREADING | DT_WORDBREAK);
 
     DeleteObject(infoFont);
 }
@@ -154,46 +149,46 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_CREATE: {
             HMENU menu = CreateMenu();
             HMENU fileMenu = CreatePopupMenu();
-            AppendMenuA(fileMenu, MF_STRING, ID_LOAD_ISO,   "اختيار لعبة PS2 (ISO / BIN)...");
-            AppendMenuA(fileMenu, MF_STRING, ID_LOAD_BIOS,  "تحديد ملف BIOS...");
-            AppendMenuA(fileMenu, MF_SEPARATOR, 0, NULL);
-            AppendMenuA(fileMenu, MF_STRING, ID_START_GAME, "بدء التشغيل (F5)");
-            AppendMenuA(menu, MF_POPUP, (UINT_PTR)fileMenu, "ملف (File)");
+            AppendMenuW(fileMenu, MF_STRING, ID_LOAD_ISO,   L"اختيار لعبة PS2 (ISO / BIN)...");
+            AppendMenuW(fileMenu, MF_STRING, ID_LOAD_BIOS,  L"تحديد ملف BIOS...");
+            AppendMenuW(fileMenu, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(fileMenu, MF_STRING, ID_START_GAME, L"بدء التشغيل (F5)");
+            AppendMenuW(menu, MF_POPUP, (UINT_PTR)fileMenu, L"ملف (File)");
             SetMenu(hwnd, menu);
 
-            CreateWindowA("BUTTON", "اختيار لعبة (ISO)", WS_TABSTOP | WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON,
+            CreateWindowW(L"BUTTON", L"اختيار لعبة (ISO)", WS_TABSTOP | WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON,
                           140, 330, 160, 42, hwnd, (HMENU)ID_LOAD_ISO, NULL, NULL);
-            CreateWindowA("BUTTON", "تشغيل اللعبة", WS_TABSTOP | WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
+            CreateWindowW(L"BUTTON", L"تشغيل اللعبة", WS_TABSTOP | WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
                           330, 330, 160, 42, hwnd, (HMENU)ID_START_GAME, NULL, NULL);
             break;
         }
         case WM_COMMAND: {
             int id = LOWORD(wParam);
             if (id == ID_LOAD_ISO) {
-                char file[MAX_PATH] = "";
-                OPENFILENAMEA ofn{};
+                wchar_t file[MAX_PATH] = L"";
+                OPENFILENAMEW ofn{};
                 ofn.lStructSize = sizeof(ofn);
                 ofn.hwndOwner = hwnd;
-                ofn.lpstrFilter = "PS2 Disc Images (*.iso;*.bin;*.chd;*.cso)\0*.iso;*.bin;*.chd;*.cso\0All Files (*.*)\0*.*\0";
+                ofn.lpstrFilter = L"PS2 Disc Images (*.iso;*.bin;*.chd;*.cso)\0*.iso;*.bin;*.chd;*.cso\0All Files (*.*)\0*.*\0";
                 ofn.lpstrFile = file;
                 ofn.nMaxFile = MAX_PATH;
                 ofn.Flags = OFN_FILEMUSTEXIST;
-                if (GetOpenFileNameA(&ofn)) {
+                if (GetOpenFileNameW(&ofn)) {
                     ps2.LoadISO(file);
                     InvalidateRect(hwnd, NULL, TRUE);
                 }
             } else if (id == ID_LOAD_BIOS) {
-                char file[MAX_PATH] = "";
-                OPENFILENAMEA ofn{};
+                wchar_t file[MAX_PATH] = L"";
+                OPENFILENAMEW ofn{};
                 ofn.lStructSize = sizeof(ofn);
                 ofn.hwndOwner = hwnd;
-                ofn.lpstrFilter = "PS2 BIOS Files (*.bin;*.rom)\0*.bin;*.rom\0All Files (*.*)\0*.*\0";
+                ofn.lpstrFilter = L"PS2 BIOS Files (*.bin;*.rom)\0*.bin;*.rom\0All Files (*.*)\0*.*\0";
                 ofn.lpstrFile = file;
                 ofn.nMaxFile = MAX_PATH;
                 ofn.Flags = OFN_FILEMUSTEXIST;
-                if (GetOpenFileNameA(&ofn)) {
+                if (GetOpenFileNameW(&ofn)) {
                     if (!ps2.LoadBIOS(file)) {
-                        MessageBoxA(hwnd, "ملف BIOS غير صالح (يجب أن يكون بحجم 4MB)!", "خطأ", MB_ICONERROR);
+                        MessageBoxW(hwnd, L"ملف BIOS غير صالح (يجب أن يكون بحجم 4MB)!", L"خطأ", MB_ICONERROR | MB_RTLREADING);
                     }
                     InvalidateRect(hwnd, NULL, TRUE);
                 }
@@ -216,27 +211,27 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         case WM_DESTROY: PostQuitMessage(0); return 0;
     }
-    return DefWindowProc(hwnd, msg, wParam, lParam);
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
-    WNDCLASSA wc{};
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
+    WNDCLASSW wc{};
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
-    wc.lpszClassName = "MyPortablePS2Class";
+    wc.lpszClassName = L"MyPortablePS2Class";
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-    wc.hIcon = LoadIconA(hInst, "IDI_APPICON");
-    RegisterClassA(&wc);
+    wc.hIcon = LoadIconW(hInst, L"IDI_APPICON");
+    RegisterClassW(&wc);
 
-    HWND hwnd = CreateWindowExA(0, "MyPortablePS2Class", "My Portable PS2 Emulator",
+    HWND hwnd = CreateWindowExW(0, L"MyPortablePS2Class", L"My Portable PS2 Emulator",
                                 WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME, CW_USEDEFAULT, CW_USEDEFAULT,
                                 640, 460, NULL, NULL, hInst, NULL);
     ShowWindow(hwnd, nCmdShow);
 
     MSG msg{};
-    while (GetMessage(&msg, NULL, 0, 0)) {
+    while (GetMessageW(&msg, NULL, 0, 0)) {
         TranslateMessage(&msg);
-        DispatchMessage(&msg);
+        DispatchMessageW(&msg);
     }
     return 0;
 }
