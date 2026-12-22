@@ -3,256 +3,240 @@
 #include <cstdint>
 #include <fstream>
 #include <vector>
-#include <cstring>
 #include <string>
+#include <cstring>
 
 // ====================================================
-// 1. نواة هاردوير Game Boy (Sharp LR35902 CPU + PPU)
+// 1. نواة قراءة أقراص PS2 (ISO 9660) وفحص ملفات BIOS
 // ====================================================
-class GameBoyEmulator {
+class PS2Core {
 public:
-    uint8_t memory[0x10000]{};         // ذاكرة 64KB
-    std::vector<uint8_t> rom;          // ذاكرة الكارتريدج (اللعبة)
-    uint32_t framebuffer[160 * 144]{}; // شاشة 160x144 ملونة
+    std::string iso_path;
+    std::string bios_path;
+    std::string game_title = "لا توجد لعبة محملة";
+    std::string game_id = "---";
+    bool bios_ready = false;
+    bool iso_ready = false;
 
-    // مسجلات المعالج (Registers)
-    struct Registers {
-        union { struct { uint8_t f, a; }; uint16_t af; };
-        union { struct { uint8_t c, b; }; uint16_t bc; };
-        union { struct { uint8_t e, d; }; uint16_t de; };
-        union { struct { uint8_t l, h; }; uint16_t hl; };
-        uint16_t sp = 0xFFFE;
-        uint16_t pc = 0x0100;
-    } reg{};
-
-    bool ime = false;            // تفعيل المقاطعات
-    bool halted = false;
-    uint8_t joypad_state = 0xFF; // حالة الأزرار (1 = غير مضغوط)
-    int scanline_counter = 456;
-    bool rom_loaded = false;
-    std::string current_rom_path;
-
-    // لوحة الألوان الكلاسيكية (أخضر Game Boy الأصلي)
-    const uint32_t palette[4] = {
-        0xFFE0F8D0, // أبيض مخضر فاتح
-        0xFF88C070, // أخضر فاتح
-        0xFF346856, // أخضر داكن
-        0xFF081820  // أسود مخضر
-    };
-
-    GameBoyEmulator() { Reset(); }
-
-    void Reset() {
-        std::memset(memory, 0, sizeof(memory));
-        std::memset(framebuffer, 0, sizeof(framebuffer));
-        reg.af = 0x01B0; reg.bc = 0x0013; reg.de = 0x00D8; reg.hl = 0x014D;
-        reg.sp = 0xFFFE; reg.pc = 0x0100;
-        memory[0xFF40] = 0x91; // LCDC مفعل
-        memory[0xFF47] = 0xFC; // لوحة ألوان الخلفية
-        memory[0xFF48] = 0xFF;
-        memory[0xFF49] = 0xFF;
-        ime = false; halted = false;
-        scanline_counter = 456;
+    // الحصول على مجلد البرنامج الحالي (لجعل المحاكي متنقل Portable)
+    std::string GetAppDir() {
+        char path[MAX_PATH];
+        GetModuleFileNameA(NULL, path, MAX_PATH);
+        std::string dir(path);
+        size_t pos = dir.find_last_of("\\/");
+        return (pos != std::string::npos) ? dir.substr(0, pos + 1) : "";
     }
 
-    bool LoadROM(const char* filename) {
+    // قراءة معلومات لعبة PS2 من ملف ISO مباشرة
+    bool LoadISO(const char* filename) {
+        std::ifstream file(filename, std::ios::binary);
+        if (!file.is_open()) return false;
+
+        // فحص قطاع النظام في معيار ISO9660 (القطاع 16 = 0x8000)
+        file.seekg(0x8000, std::ios::beg);
+        char sector[2048]{};
+        file.read(sector, sizeof(sector));
+
+        if (std::strncmp(sector + 1, "CD001", 5) != 0) {
+            // قد يكون ملف BIN بقطاع 2352 بايت
+            file.seekg(16 * 2352 + 16, std::ios::beg);
+            file.read(sector, sizeof(sector));
+        }
+
+        // استخراج اسم القرص الداخلي (Volume Identifier)
+        char volName[33]{};
+        std::memcpy(volName, sector + 40, 32);
+        for (int i = 31; i >= 0; --i) {
+            if (volName[i] == ' ' || volName[i] == '\0') volName[i] = '\0';
+            else break;
+        }
+
+        iso_path = filename;
+        game_title = (std::strlen(volName) > 0) ? volName : "PS2 Disc Image";
+        iso_ready = true;
+        return true;
+    }
+
+    bool LoadBIOS(const char* filename) {
         std::ifstream file(filename, std::ios::binary | std::ios::ate);
         if (!file.is_open()) return false;
         std::streamsize size = file.tellg();
-        if (size < 0x150) return false;
-        file.seekg(0, std::ios::beg);
-        rom.resize(size);
-        file.read(reinterpret_cast<char*>(rom.data()), size);
-        file.close();
+        // ملفات BIOS الخاصة بـ PS2 حجمها القياسي 4 ميجابايت
+        if (size < 1024 * 1024) return false;
 
-        Reset();
-        size_t copy_size = (rom.size() > 0x8000) ? 0x8000 : rom.size();
-        std::memcpy(memory, rom.data(), copy_size);
-        current_rom_path = filename;
-        rom_loaded = true;
+        bios_path = filename;
+        bios_ready = true;
         return true;
     }
 
-    // حفظ واسترجاع التقدم في ملف .sav بجانب الـ EXE (متنقل)
-    std::string GetSavePath() {
-        char exePath[MAX_PATH];
-        GetModuleFileNameA(NULL, exePath, MAX_PATH);
-        std::string dir(exePath);
-        size_t pos = dir.find_last_of("\\/");
-        dir = (pos != std::string::npos) ? dir.substr(0, pos + 1) : "";
-        return dir + "quicksave.sav";
-    }
-
-    bool SaveState() {
-        if (!rom_loaded) return false;
-        std::ofstream out(GetSavePath(), std::ios::binary);
-        if (!out.is_open()) return false;
-        out.write(reinterpret_cast<char*>(memory), sizeof(memory));
-        out.write(reinterpret_cast<char*>(&reg), sizeof(reg));
-        out.write(reinterpret_cast<char*>(&ime), sizeof(ime));
-        out.write(reinterpret_cast<char*>(&halted), sizeof(halted));
-        out.write(reinterpret_cast<char*>(&scanline_counter), sizeof(scanline_counter));
-        return true;
-    }
-
-    bool LoadState() {
-        if (!rom_loaded) return false;
-        std::ifstream in(GetSavePath(), std::ios::binary);
-        if (!in.is_open()) return false;
-        in.read(reinterpret_cast<char*>(memory), sizeof(memory));
-        in.read(reinterpret_cast<char*>(&reg), sizeof(reg));
-        in.read(reinterpret_cast<char*>(&ime), sizeof(ime));
-        in.read(reinterpret_cast<char*>(&halted), sizeof(halted));
-        in.read(reinterpret_cast<char*>(&scanline_counter), sizeof(scanline_counter));
-        return true;
-    }
-
-    uint8_t Read8(uint16_t addr) {
-        if (addr == 0xFF00) {
-            uint8_t req = memory[0xFF00];
-            uint8_t res = 0xCF;
-            if (!(req & 0x10)) res &= (joypad_state & 0x0F) | 0xF0;
-            if (!(req & 0x20)) res &= ((joypad_state >> 4) & 0x0F) | 0xF0;
-            return res;
+    // تشغيل المحرك التنفيذي المرافق (pcsx2-core.exe) في الوضع المتنقل
+    bool LaunchEngine(HWND hwnd) {
+        if (!iso_ready) {
+            MessageBoxA(hwnd, "يرجى اختيار ملف لعبة PS2 أولاً (ISO / BIN / CHD)!", "تنبيه", MB_ICONWARNING);
+            return false;
         }
-        return memory[addr];
-    }
 
-    void Write8(uint16_t addr, uint8_t val) {
-        if (addr < 0x8000) {
-            if (addr >= 0x2000 && addr < 0x4000 && rom.size() > 0x8000) {
-                uint8_t bank = val & 0x1F;
-                if (bank == 0) bank = 1;
-                size_t offset = bank * 0x4000;
-                if (offset + 0x4000 <= rom.size()) {
-                    std::memcpy(&memory[0x4000], &rom[offset], 0x4000);
+        std::string coreExe = GetAppDir() + "pcsx2-core.exe";
+        std::ifstream checkCore(coreExe);
+        if (!checkCore.good()) {
+            std::string msg = "تم التعرف على اللعبة بنجاح:\n" + game_title +
+                              "\n\nلتشغيل الرسوميات ثلاثية الأبعاد، ضع ملف نواة التشغيل (pcsx2-core.exe) بجانب هذا البرنامج.";
+            MessageBoxA(hwnd, msg.c_str(), "جاهز للتشغيل", MB_ICONINFORMATION);
+            return false;
+        }
+
+        // إنشاء ملف portable.ini تلقائيًا لحفظ الإعدادات في نفس المجلد
+        std::ofstream portableFlag(GetAppDir() + "portable.ini");
+        portableFlag.close();
+
+        std::string cmd = "\"" + coreExe + "\" -fullscreen \"" + iso_path + "\"";
+        STARTUPINFOA si{};
+        PROCESS_INFORMATION pi{};
+        si.cb = sizeof(si);
+        if (CreateProcessA(NULL, const_cast<char*>(cmd.c_str()), NULL, NULL, FALSE, 0, NULL, GetAppDir().c_str(), &si, &pi)) {
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            return true;
+        }
+        return false;
+    }
+};
+
+// ====================================================
+// 2. واجهة ويندوز الرسومية (Win32 GUI)
+// ====================================================
+PS2Core ps2;
+#define ID_LOAD_ISO   301
+#define ID_LOAD_BIOS  302
+#define ID_START_GAME 303
+
+void DrawDashboard(HDC hdc, RECT rect) {
+    // خلفية داكنة بأسلوب بلايستيشن 2 الكلاسيكي
+    HBRUSH bg = CreateSolidBrush(RGB(10, 14, 28));
+    FillRect(hdc, &rect, bg);
+    DeleteObject(bg);
+
+    SetBkMode(hdc, TRANSPARENT);
+
+    // العنوان الرئيسي
+    HFONT titleFont = CreateFontA(34, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                  OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, VARIABLE_PITCH, "Segoe UI");
+    SelectObject(hdc, titleFont);
+    SetTextColor(hdc, RGB(45, 130, 255));
+    RECT titleRect = { 20, 30, rect.right - 20, 80 };
+    DrawTextA(hdc, "MY PORTABLE PS2 EMULATOR", -1, &titleRect, DT_CENTER | DT_SINGLELINE);
+    DeleteObject(titleFont);
+
+    // صندوق حالة النظام
+    HFONT infoFont = CreateFontA(20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                 OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, VARIABLE_PITCH, "Segoe UI");
+    SelectObject(hdc, infoFont);
+
+    SetTextColor(hdc, ps2.bios_ready ? RGB(80, 220, 120) : RGB(220, 180, 70));
+    std::string biosText = "حالة الـ BIOS: " + (ps2.bios_ready ? ps2.bios_path : "غير محدد (اختره من قائمة ملف)");
+    RECT biosRect = { 40, 120, rect.right - 40, 160 };
+    DrawTextA(hdc, biosText.c_str(), -1, &biosRect, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    SetTextColor(hdc, ps2.iso_ready ? RGB(80, 220, 120) : RGB(200, 210, 230));
+    std::string gameText = "اللعبة الحالية: " + ps2.game_title;
+    RECT gameRect = { 40, 170, rect.right - 40, 210 };
+    DrawTextA(hdc, gameText.c_str(), -1, &gameRect, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    SetTextColor(hdc, RGB(140, 160, 190));
+    RECT hintRect = { 40, 250, rect.right - 40, 310 };
+    DrawTextA(hdc, "الوضع المتنقل (Portable) مفعل تلقائياً - يتم حفظ الإعدادات وبطاقات الذاكرة في نفس المجلد.", -1, &hintRect, DT_CENTER | DT_WORDBREAK);
+
+    DeleteObject(infoFont);
+}
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_CREATE: {
+            HMENU menu = CreateMenu();
+            HMENU fileMenu = CreatePopupMenu();
+            AppendMenuA(fileMenu, MF_STRING, ID_LOAD_ISO,   "اختيار لعبة PS2 (ISO / BIN)...");
+            AppendMenuA(fileMenu, MF_STRING, ID_LOAD_BIOS,  "تحديد ملف BIOS...");
+            AppendMenuA(fileMenu, MF_SEPARATOR, 0, NULL);
+            AppendMenuA(fileMenu, MF_STRING, ID_START_GAME, "بدء التشغيل (F5)");
+            AppendMenuA(menu, MF_POPUP, (UINT_PTR)fileMenu, "ملف (File)");
+            SetMenu(hwnd, menu);
+
+            CreateWindowA("BUTTON", "اختيار لعبة (ISO)", WS_TABSTOP | WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON,
+                          140, 330, 160, 42, hwnd, (HMENU)ID_LOAD_ISO, NULL, NULL);
+            CreateWindowA("BUTTON", "تشغيل اللعبة", WS_TABSTOP | WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON,
+                          330, 330, 160, 42, hwnd, (HMENU)ID_START_GAME, NULL, NULL);
+            break;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wParam);
+            if (id == ID_LOAD_ISO) {
+                char file[MAX_PATH] = "";
+                OPENFILENAMEA ofn{};
+                ofn.lStructSize = sizeof(ofn);
+                ofn.hwndOwner = hwnd;
+                ofn.lpstrFilter = "PS2 Disc Images (*.iso;*.bin;*.chd;*.cso)\0*.iso;*.bin;*.chd;*.cso\0All Files (*.*)\0*.*\0";
+                ofn.lpstrFile = file;
+                ofn.nMaxFile = MAX_PATH;
+                ofn.Flags = OFN_FILEMUSTEXIST;
+                if (GetOpenFileNameA(&ofn)) {
+                    ps2.LoadISO(file);
+                    InvalidateRect(hwnd, NULL, TRUE);
                 }
-            }
-            return;
-        }
-        if (addr == 0xFF04) { memory[0xFF04] = 0; return; }
-        if (addr == 0xFF44) { memory[0xFF44] = 0; return; }
-        if (addr == 0xFF46) {
-            uint16_t src = val << 8;
-            for (int i = 0; i < 0xA0; ++i) memory[0xFE00 + i] = Read8(src + i);
-            return;
-        }
-        memory[addr] = val;
-    }
-
-    uint16_t Read16(uint16_t addr) { return Read8(addr) | (Read8(addr + 1) << 8); }
-    void Write16(uint16_t addr, uint16_t val) { Write8(addr, val & 0xFF); Write8(addr + 1, val >> 8); }
-
-    void SetFlag(uint8_t f, bool v) { if (v) reg.f |= f; else reg.f &= ~f; }
-    bool GetFlag(uint8_t f) { return (reg.f & f) != 0; }
-    enum Flags { FLAG_Z = 0x80, FLAG_N = 0x40, FLAG_H = 0x20, FLAG_C = 0x10 };
-
-    void Add8(uint8_t v) {
-        uint16_t r = reg.a + v;
-        SetFlag(FLAG_Z, (r & 0xFF) == 0);
-        SetFlag(FLAG_N, false);
-        SetFlag(FLAG_H, ((reg.a & 0xF) + (v & 0xF)) > 0xF);
-        SetFlag(FLAG_C, r > 0xFF);
-        reg.a = r & 0xFF;
-    }
-
-    void Sub8(uint8_t v) {
-        int r = reg.a - v;
-        SetFlag(FLAG_Z, (r & 0xFF) == 0);
-        SetFlag(FLAG_N, true);
-        SetFlag(FLAG_H, (reg.a & 0xF) < (v & 0xF));
-        SetFlag(FLAG_C, r < 0);
-        reg.a = r & 0xFF;
-    }
-
-    void Cp8(uint8_t v) {
-        int r = reg.a - v;
-        SetFlag(FLAG_Z, (r & 0xFF) == 0);
-        SetFlag(FLAG_N, true);
-        SetFlag(FLAG_H, (reg.a & 0xF) < (v & 0xF));
-        SetFlag(FLAG_C, r < 0);
-    }
-
-    uint8_t Inc8(uint8_t v) {
-        uint8_t r = v + 1;
-        SetFlag(FLAG_Z, r == 0);
-        SetFlag(FLAG_N, false);
-        SetFlag(FLAG_H, (v & 0xF) == 0xF);
-        return r;
-    }
-
-    uint8_t Dec8(uint8_t v) {
-        uint8_t r = v - 1;
-        SetFlag(FLAG_Z, r == 0);
-        SetFlag(FLAG_N, true);
-        SetFlag(FLAG_H, (v & 0xF) == 0);
-        return r;
-    }
-
-    int StepCPU() {
-        if (!rom_loaded) return 4;
-
-        uint8_t ie = memory[0xFFFF];
-        uint8_t iflag = memory[0xFF0F];
-        if ((ime || halted) && (ie & iflag & 0x1F)) {
-            halted = false;
-            if (ime) {
-                ime = false;
-                for (int i = 0; i < 5; ++i) {
-                    if ((ie & iflag) & (1 << i)) {
-                        memory[0xFF0F] &= ~(1 << i);
-                        reg.sp -= 2;
-                        Write16(reg.sp, reg.pc);
-                        reg.pc = 0x0040 + (i * 8);
-                        return 20;
+            } else if (id == ID_LOAD_BIOS) {
+                char file[MAX_PATH] = "";
+                OPENFILENAMEA ofn{};
+                ofn.lStructSize = sizeof(ofn);
+                ofn.hwndOwner = hwnd;
+                ofn.lpstrFilter = "PS2 BIOS Files (*.bin;*.rom)\0*.bin;*.rom\0All Files (*.*)\0*.*\0";
+                ofn.lpstrFile = file;
+                ofn.nMaxFile = MAX_PATH;
+                ofn.Flags = OFN_FILEMUSTEXIST;
+                if (GetOpenFileNameA(&ofn)) {
+                    if (!ps2.LoadBIOS(file)) {
+                        MessageBoxA(hwnd, "ملف BIOS غير صالح (يجب أن يكون بحجم 4MB)!", "خطأ", MB_ICONERROR);
                     }
+                    InvalidateRect(hwnd, NULL, TRUE);
                 }
+            } else if (id == ID_START_GAME) {
+                ps2.LaunchEngine(hwnd);
             }
+            break;
         }
-        if (halted) return 4;
+        case WM_KEYDOWN:
+            if (wParam == VK_F5) ps2.LaunchEngine(hwnd);
+            break;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rect;
+            GetClientRect(hwnd, &rect);
+            DrawDashboard(hdc, rect);
+            EndPaint(hwnd, &ps);
+            break;
+        }
+        case WM_DESTROY: PostQuitMessage(0); return 0;
+    }
+    return DefWindowProc(hwnd, msg, wParam, lParam);
+}
 
-        uint8_t op = Read8(reg.pc++);
-        switch (op) {
-            case 0x00: return 4;
-            case 0x01: reg.bc = Read16(reg.pc); reg.pc += 2; return 12;
-            case 0x02: Write8(reg.bc, reg.a); return 8;
-            case 0x03: reg.bc++; return 8;
-            case 0x04: reg.b = Inc8(reg.b); return 4;
-            case 0x05: reg.b = Dec8(reg.b); return 4;
-            case 0x06: reg.b = Read8(reg.pc++); return 8;
-            case 0x0A: reg.a = Read8(reg.bc); return 8;
-            case 0x0B: reg.bc--; return 8;
-            case 0x0C: reg.c = Inc8(reg.c); return 4;
-            case 0x0D: reg.c = Dec8(reg.c); return 4;
-            case 0x0E: reg.c = Read8(reg.pc++); return 8;
-            case 0x11: reg.de = Read16(reg.pc); reg.pc += 2; return 12;
-            case 0x12: Write8(reg.de, reg.a); return 8;
-            case 0x13: reg.de++; return 8;
-            case 0x14: reg.d = Inc8(reg.d); return 4;
-            case 0x15: reg.d = Dec8(reg.d); return 4;
-            case 0x16: reg.d = Read8(reg.pc++); return 8;
-            case 0x18: { int8_t e = (int8_t)Read8(reg.pc++); reg.pc += e; return 12; }
-            case 0x1A: reg.a = Read8(reg.de); return 8;
-            case 0x1B: reg.de--; return 8;
-            case 0x1C: reg.e = Inc8(reg.e); return 4;
-            case 0x1D: reg.e = Dec8(reg.e); return 4;
-            case 0x1E: reg.e = Read8(reg.pc++); return 8;
-            case 0x20: { int8_t e = (int8_t)Read8(reg.pc++); if (!GetFlag(FLAG_Z)) { reg.pc += e; return 12; } return 8; }
-            case 0x21: reg.hl = Read16(reg.pc); reg.pc += 2; return 12;
-            case 0x22: Write8(reg.hl++, reg.a); return 8;
-            case 0x23: reg.hl++; return 8;
-            case 0x24: reg.h = Inc8(reg.h); return 4;
-            case 0x25: reg.h = Dec8(reg.h); return 4;
-            case 0x26: reg.h = Read8(reg.pc++); return 8;
-            case 0x28: { int8_t e = (int8_t)Read8(reg.pc++); if (GetFlag(FLAG_Z)) { reg.pc += e; return 12; } return 8; }
-            case 0x2A: reg.a = Read8(reg.hl++); return 8;
-            case 0x2B: reg.hl--; return 8;
-            case 0x2C: reg.l = Inc8(reg.l); return 4;
-            case 0x2D: reg.l = Dec8(reg.l); return 4;
-            case 0x2E: reg.l = Read8(reg.pc++); return 8;
-            case 0x30: { int8_t e = (int8_t)Read8(reg.pc++); if (!GetFlag(FLAG_C)) { reg.pc += e; return 12; } return 8; }
-            case 0x31: reg.sp = Read16(reg.pc); reg.pc += 2; return 12;
-            case 0x32: Write8(reg.hl--, reg.a); return 8;
-            case 0x33: reg.sp++; return 8;
-            case 0x34: Write8(reg.hl, Inc8(Read8(reg.hl))); return 12;
-            case 0x35: Write8(reg.hl, Dec8(Read8(reg.hl))); return 12;
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
+    WNDCLASSA wc{};
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst;
+    wc.lpszClassName = "MyPortablePS2Class";
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hIcon = LoadIconA(hInst, "IDI_APPICON");
+    RegisterClassA(&wc);
+
+    HWND hwnd = CreateWindowExA(0, "MyPortablePS2Class", "My Portable PS2 Emulator",
+                                WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME, CW_USEDEFAULT, CW_USEDEFAULT,
+                                640, 460, NULL, NULL, hInst, NULL);
+    ShowWindow(hwnd, nCmdShow);
+
+    MSG msg{};
+    while (GetMessage(&msg, NULL, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessage(&msg);
+    }
+    return 0;
+}
