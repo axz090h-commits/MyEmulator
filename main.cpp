@@ -2,9 +2,8 @@
 #define _UNICODE
 #include <windows.h>
 #include <commdlg.h>
+#include <cstdio>
 #include <cstdint>
-#include <fstream>
-#include <vector>
 #include <string>
 #include <cstring>
 
@@ -20,7 +19,7 @@ public:
     bool iso_ready = false;
 
     std::wstring GetAppDir() {
-        wchar_t path[MAX_PATH];
+        wchar_t path[MAX_PATH]{};
         GetModuleFileNameW(NULL, path, MAX_PATH);
         std::wstring dir(path);
         size_t pos = dir.find_last_of(L"\\/");
@@ -28,17 +27,18 @@ public:
     }
 
     bool LoadISO(const wchar_t* filename) {
-        std::ifstream file(filename, std::ios::binary);
-        if (!file.is_open()) return false;
+        FILE* file = _wfopen(filename, L"rb");
+        if (!file) return false;
 
-        file.seekg(0x8000, std::ios::beg);
+        _fseeki64(file, 0x8000, SEEK_SET);
         char sector[2048]{};
-        file.read(sector, sizeof(sector));
+        fread(sector, 1, sizeof(sector), file);
 
         if (std::strncmp(sector + 1, "CD001", 5) != 0) {
-            file.seekg(16 * 2352 + 16, std::ios::beg);
-            file.read(sector, sizeof(sector));
+            _fseeki64(file, 16LL * 2352 + 16, SEEK_SET);
+            fread(sector, 1, sizeof(sector), file);
         }
+        fclose(file);
 
         char volName[33]{};
         std::memcpy(volName, sector + 40, 32);
@@ -59,9 +59,12 @@ public:
     }
 
     bool LoadBIOS(const wchar_t* filename) {
-        std::ifstream file(filename, std::ios::binary | std::ios::ate);
-        if (!file.is_open()) return false;
-        std::streamsize size = file.tellg();
+        FILE* file = _wfopen(filename, L"rb");
+        if (!file) return false;
+        _fseeki64(file, 0, SEEK_END);
+        long long size = _ftelli64(file);
+        fclose(file);
+
         if (size < 1024 * 1024) return false;
 
         bios_path = filename;
@@ -76,16 +79,18 @@ public:
         }
 
         std::wstring coreExe = GetAppDir() + L"pcsx2-core.exe";
-        std::ifstream checkCore(coreExe.c_str());
-        if (!checkCore.good()) {
+        FILE* checkCore = _wfopen(coreExe.c_str(), L"rb");
+        if (!checkCore) {
             std::wstring msg = L"تم التعرف على اللعبة بنجاح:\n" + game_title +
                                L"\n\nلتشغيل الرسوميات ثلاثية الأبعاد، ضع ملف نواة التشغيل (pcsx2-core.exe) بجانب هذا البرنامج.";
             MessageBoxW(hwnd, msg.c_str(), L"جاهز للتشغيل", MB_ICONINFORMATION | MB_RTLREADING);
             return false;
         }
+        fclose(checkCore);
 
-        std::ofstream portableFlag((GetAppDir() + L"portable.ini").c_str());
-        portableFlag.close();
+        std::wstring iniPath = GetAppDir() + L"portable.ini";
+        FILE* portableFlag = _wfopen(iniPath.c_str(), L"wb");
+        if (portableFlag) fclose(portableFlag);
 
         std::wstring cmd = L"\"" + coreExe + L"\" -fullscreen \"" + iso_path + L"\"";
         STARTUPINFOW si{};
