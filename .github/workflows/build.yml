@@ -28,11 +28,12 @@ jobs:
           $fs.Close()
           'IDI_APPICON ICON "ps2.ico"' | Out-File -Encoding ASCII resource.rc
 
-      - name: Compile EXE
+            - name: Compile EXE
         shell: cmd
         run: |
           windres resource.rc -O coff -o resource.res
-          g++ main.cpp resource.res -o MyPS2Emulator.exe -O3 -std=c++17 -mwindows -municode -static -static-libgcc -static-libstdc++ -lcomdlg32 -lgdi32
+          g++ main.cpp resource.res -o MyPS2Emulator.exe -O3 -std=c++17 -finput-charset=UTF-8 -fexec-charset=UTF-16LE -mwindows -municode -static -static-libgcc -static-libstdc++ -lcomdlg32 -lgdi32
+
 
       - name: Upload EXE
         uses: actions/upload-artifact@v4
