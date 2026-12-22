@@ -7,14 +7,11 @@
 #include <string>
 #include <cstring>
 
-// ====================================================
-// 1. نواة قراءة أقراص PS2 (ISO 9660) وفحص ملفات BIOS
-// ====================================================
 class PS2Core {
 public:
     std::wstring iso_path;
     std::wstring bios_path;
-    std::wstring game_title = L"\u0644\u0627 \u062A\u0648\u062C\u062F \u0644\u0639\u0628\u0629 \u0645\u062D\u0645\u0644\u0629"; // لا توجد لعبة محملة
+    std::wstring game_title = L"\u0644\u0627 \u062A\u0648\u062C\u062F \u0644\u0639\u0628\u0629 \u0645\u062D\u0645\u0644\u0629";
     bool bios_ready = false;
     bool iso_ready = false;
 
@@ -107,9 +104,6 @@ public:
     }
 };
 
-// ====================================================
-// 2. واجهة ويندوز الرسومية (Win32 GUI)
-// ====================================================
 PS2Core ps2;
 #define ID_LOAD_ISO   301
 #define ID_LOAD_BIOS  302
@@ -228,5 +222,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     wc.hInstance = hInst;
     wc.lpszClassName = L"MyPortablePS2Class";
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
+    RegisterClassW(&wc);
+
+    HWND hwnd = CreateWindowExW(0, L"MyPortablePS2Class", L"My Portable PS2 Emulator",
+                                WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME, CW_USEDEFAULT, CW_USEDEFAULT,
+                                640, 460, NULL, NULL, hInst, NULL);
+    ShowWindow(hwnd, nCmdShow);
 
 
